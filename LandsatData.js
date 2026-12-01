@@ -1,16 +1,16 @@
-// Calculate & Export NDVI, SAVI & NDWI Indices from Landsat 8 Imagery in Google Earth Engine
+// Landsat 8 feature extraction at 30 m for the sample points in Rome
 
-// radius
+// buffer radius around each point, in metres
 var radius = 90; 
 
 var bufferedTable = table.map(function(feature) {
   return feature.buffer(radius);
 });
 
-// red dots are cohordinates points
+// red dots: the sample points (FeatureCollection imported as `table`)
 Map.addLayer(table, {color: 'red'}, 'Transect Points', true);
 
-// in blue the 30m buffers to check extraction zone
+// in blue: the buffers whose mean value is extracted
 Map.addLayer(bufferedTable, {color: 'blue'}, 'Extraction Buffers', true);
 
 
@@ -31,9 +31,9 @@ function applyImageScaling(image) {
 
 // 3. Function to mask clouds and cloud shadows using the QA_PIXEL band
 function applyCloudMask(imageCollection) {
-  // Define bit masks for cloud shadow (bit 3) and cloud (bit 5)
-  var cloudShadowMaskBit = (1 << 3);
-  var cloudMaskBit = (1 << 4);  // !! to check
+  // QA_PIXEL bit 3 = cloud, bit 4 = cloud shadow
+  var cloudMaskBit = (1 << 3);
+  var cloudShadowMaskBit = (1 << 4);
   // Select the quality assessment band
   var qualityAssessment = imageCollection.select('QA_PIXEL');
   // Create mask where both cloud and cloud shadow bits are 0 (clear conditions)
@@ -51,8 +51,8 @@ var landsat = ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
   .map(applyImageScaling)                  
   .map(applyCloudMask);                   
 
-// 5. Select the least cloudy image
-var image = landsat.sort('CLOUD_COVER').mean();
+// 5. Mean composite of the clear-sky pixels over the period
+var image = landsat.mean();
 
 Map.addLayer(image.clip(aoi), {bands: ['SR_B4','SR_B3','SR_B2'], min:0, max:0.3}, "True Color");
 
@@ -112,10 +112,11 @@ var dynimg = dwld.select('label').mode();
 // mask the image according to water that we want to extract
 var waterMask = dynimg.eq(0);
 
-// distance from water 
-// 20 km distance set
-var distWater = waterMask.not().fastDistanceTransform(2000).sqrt()
-                         .multiply(10) // * 10 to convert pixels to meters
+// distance to the nearest water pixel, in metres
+// fastDistanceTransform measures the (squared) distance to the nearest NON-ZERO pixel, so it runs on the
+// water mask itself; the search reaches 2000 pixels (60 km at 30 m)
+var distWater = waterMask.fastDistanceTransform(2000).sqrt()
+                         .multiply(ee.Image.pixelArea().sqrt()) // pixels -> metres at the output scale
                          .rename('Dist_Water');
 
 
@@ -135,10 +136,6 @@ var tpi = dem.subtract(focalMean).rename('TPI');
 
 Map.addLayer(dem.clip(aoi), {min:0, max:300, palette:['blue','green','yellow','brown','white']}, 'Elevation', false);
 
-// for images
-
-var Hillshade= ee.Terrain.hillshade(dem);
-
 var albedo = image.expression(
 '((0.356 * B2) + (0.130 * B4) + (0.373 * B5) + (0.085 * B6) + (0.072 * B7) - 0.0018) / 1.016',
 {
@@ -155,10 +152,8 @@ var albedo = image.expression(
 
 // LST 
 
-//function to do additional filtering and resampling at 30m with bilinear sampling.
-// LST 
-
-// Function to filter, scale, mask, and smoothly resample 100m thermal to 30m
+// Landsat 8 thermal band (100 m native) masked for cloud (QA bit 3) and cloud shadow (QA bit 4), converted to
+// degrees Celsius and resampled bilinearly to 30 m
 function prepLST(img) {
   var qa = img.select('QA_PIXEL');
   var mask = qa.bitwiseAnd(1 << 3).eq(0).and(qa.bitwiseAnd(1 << 4).eq(0));

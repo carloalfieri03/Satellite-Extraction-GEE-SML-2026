@@ -1,14 +1,16 @@
-// radius
+// Sentinel-2 feature extraction at 10 m for the sample points in Rome
+
+// buffer radius around each point, in metres
 var radius = 50; 
 var bufferedTable = table.map(function(feature) {
   return feature.buffer(radius);
 });
 
-// red dots are cohordinates points
+// red dots: the sample points (FeatureCollection imported as `table`)
 Map.addLayer(table, {color: 'red'}, 'Transect Points', true);
 
-// in blue the 30m buffers to check extraction zone
-Map.addLayer(bufferedTable, {color: 'blue'}, '30m Extraction Buffers', true);
+// in blue: the buffers whose mean value is extracted
+Map.addLayer(bufferedTable, {color: 'blue'}, 'Extraction Buffers', true);
 
 
 var aoi = table.geometry().bounds(); 
@@ -95,10 +97,11 @@ var dynimg = dwld.select('label').mode();
 // mask the image according to water that we want to extract
 var waterMask = dynimg.eq(0);
 
-// distance from water 
-// 20 km distance set
-var distWater = waterMask.not().fastDistanceTransform(2000).sqrt()
-                         .multiply(10) // * 10 to convert pixels to meters
+// distance to the nearest water pixel, in metres
+// fastDistanceTransform measures the (squared) distance to the nearest NON-ZERO pixel, so it runs on the
+// water mask itself; the search reaches 2000 pixels (20 km at 10 m)
+var distWater = waterMask.fastDistanceTransform(2000).sqrt()
+                         .multiply(ee.Image.pixelArea().sqrt()) // pixels -> metres at the output scale
                          .rename('Dist_Water');
 
 
@@ -119,12 +122,7 @@ var tpi = dem.subtract(focalMean).rename('TPI');
 
 Map.addLayer(dem.clip(aoi), {min:0, max:300, palette:['blue','green','yellow','brown','white']}, 'Elevation', false);
 
-// for images
-
-var Hillshade= ee.Terrain.hillshade(dem);
-
-// albedo
- 
+// broadband albedo: Liang (2001) coefficients, defined for Landsat, applied to the matching Sentinel-2 bands
 var albedo = sentinelimage.expression(
     '((0.356 * B2) + (0.130 * B4) + (0.373 * B8) + (0.085 * B11) + (0.072 * B12) - 0.0018) / 1.016',
     {
@@ -141,7 +139,8 @@ var albedo = sentinelimage.expression(
   
 // LST 
 
-//function to do additional filtering and resampling at 10m with bilinear sampling.
+// Landsat 8 thermal band (100 m native) masked for cloud (QA bit 3) and cloud shadow (QA bit 4), converted to
+// degrees Celsius and resampled bilinearly: the 10 m values are interpolated, not true 10 m detail
 function prepLandsatLST(image) {
   var qa = image.select('QA_PIXEL');
   var mask = qa.bitwiseAnd(1 << 3).eq(0).and(qa.bitwiseAnd(1 << 4).eq(0));
